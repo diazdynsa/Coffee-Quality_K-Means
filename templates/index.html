@@ -14,7 +14,7 @@
   <header class="app-header">
     <a class="brand" href="#overview" aria-label="RoastCluster Lab">
       <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 40 40"><path d="M20 3C10 3 5 12 5 21c0 9 6 16 15 16s15-7 15-16C35 12 30 3 20 3Zm1 27c-7 0-11-5-11-11 0-5 3-10 9-12 3 6 4 14 2 23Z"/><path d="M22 7c-2 7-2 15 0 23"/></svg></span>
-      <span><strong>RoastCluster</strong><small>CUFFING LAB</small></span>
+      <span><strong>RoastCluster</strong><small>CUPPING LAB</small></span>
     </a>
     <nav class="top-nav" aria-label="Navigasi utama">
       <button class="nav-link active" data-section="overview">Overview</button>
@@ -91,6 +91,8 @@
         </div>
         <div class="col-lg-7"><div class="panel batch-summary"><div class="panel-head"><h3>Ringkasan Distribusi</h3></div><div class="batch-kpis" id="batchKpis"><div><span>Baris</span><strong>—</strong></div><div><span>Cluster 0</span><strong>—</strong></div><div><span>Cluster 1</span><strong>—</strong></div></div><canvas id="batchChart"></canvas></div></div>
       </div>
+      <div class="panel mapping-panel mt-3" id="mappingPanel" hidden></div>
+      <div class="preprocessing-note" id="preprocessingNote" hidden></div>
       <div class="panel table-panel mt-3" id="batchTablePanel" hidden>
         <div class="panel-head"><h3>Hasil Segmentasi</h3><div><input id="tableSearch" class="search-input" placeholder="Cari segmen atau nilai"><button class="btn-coffee" id="downloadBatch">Unduh CSV Hasil</button></div></div>
         <div class="table-responsive"><table class="coffee-table"><thead id="batchHead"></thead><tbody id="batchBody"></tbody></table></div>

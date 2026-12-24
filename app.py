@@ -1,7 +1,9 @@
 import csv
 import io
+import json
 import os
 import pickle
+import re
 from pathlib import Path
 
 import numpy as np
@@ -44,7 +46,7 @@ if not METADATA_PATH.exists():
     raise RuntimeError(f"model_metadata.json tidak ditemukan di {ARTIFACTS_DIR}")
 
 with METADATA_PATH.open("r", encoding="utf-8") as handle:
-    METADATA = pd.io.json.loads(handle.read()) if False else __import__("json").loads(handle.read())
+    METADATA = json.load(handle)
 
 scaler = load_pickle("scaler.pkl")
 kmeans = load_pickle("kmeans_model.pkl")
@@ -70,6 +72,23 @@ ACTIVE_FEATURES = ACTIVE_FEATURES[:8]
 ACTIVE_SENSORY = [
     name for name in ("Aroma", "Flavor", "Aftertaste", "Acidity", "Body", "Balance")
     if name in ACTIVE_FEATURES
+]
+FEATURE_ALIASES = {
+    "Aroma": ["Aroma"],
+    "Flavor": ["Flavor"],
+    "Aftertaste": ["Aftertaste"],
+    "Acidity": ["Acidity"],
+    "Body": ["Body"],
+    "Balance": ["Balance"],
+    "Moisture": ["Moisture", "Moisture Percentage", "Moisture.Percentage", "Kadar Air"],
+    "Altitude": [
+        "Altitude", "altitude_mean_meters", "altitude_low_meters",
+        "altitude_high_meters", "Ketinggian",
+    ],
+}
+OPTIONAL_METADATA_COLUMNS = [
+    "Country of Origin", "Variety", "Processing Method",
+    "Total Cup Points", "ID", "Name",
 ]
 
 METADATA["active_sensory_cols"] = ACTIVE_SENSORY
@@ -101,13 +120,6 @@ def validate_payload(payload):
         if name not in payload:
             raise ValueError(f"Kolom wajib tidak ditemukan: {name}")
         number = coerce_float(payload[name], name)
-        ranges = METADATA.get("feature_ranges", {}).get(name, {})
-        minimum = ranges.get("min")
-        maximum = ranges.get("max")
-        if minimum is not None and number < float(minimum):
-            raise ValueError(f"{name} terlalu kecil; rentang minimum {minimum}.")
-        if maximum is not None and number > float(maximum):
-            raise ValueError(f"{name} terlalu besar; rentang maksimum {maximum}.")
         values[name] = number
     return values
 
@@ -118,14 +130,15 @@ def model_row(values):
         if name in values:
             row[name] = values[name]
         else:
-            ranges = METADATA.get("feature_ranges", {}).get(name, {})
-            row[name] = float(ranges.get("median", ranges.get("mean", 0.0)))
+            row[name] = median_for_feature(name)
     return [row[name] for name in MODEL_FEATURES]
 
 
 def make_prediction(values):
     row_values = model_row(values)
-    matrix = pd.DataFrame([row_values], columns=MODEL_FEATURES)
+    matrix = pd.DataFrame([row_values], columns=MODEL_FEATURES, dtype=float)
+    if list(matrix.columns) != MODEL_FEATURES or not np.isfinite(matrix.to_numpy()).all():
+        raise ValueError("Input model harus berurutan tepat dan hanya berisi angka finite.")
     scaled = scaler.transform(matrix)
     cluster = int(kmeans.predict(scaled)[0])
     distances = kmeans.transform(scaled)[0]
@@ -149,6 +162,161 @@ def make_prediction(values):
         "pca": {"pc1": round(float(pca_point[0]), 6), "pc2": round(float(pca_point[1]), 6)},
         "feature_differences": differences,
     }
+
+
+def norm_name(value):
+    return re.sub(r"[^a-z0-9]", "", str(value).strip().lower())
+
+
+def find_column(columns, aliases, used_columns=None):
+    used = used_columns or set()
+    normalized_columns = [(column, norm_name(column)) for column in columns]
+    normalized_aliases = [norm_name(alias) for alias in aliases]
+    for alias in normalized_aliases:
+        for column, normalized in normalized_columns:
+            if normalized == alias and column not in used:
+                return column
+    for alias in normalized_aliases:
+        for column, normalized in normalized_columns:
+            if column not in used and alias and (alias in normalized or normalized in alias):
+                return column
+    return None
+
+
+def _number_tokens(value, european_thousands=False):
+    text = str(value).strip().lower()
+    if not text or text in {"nan", "none", "null", "unknown", "n/a", "na", "-"}:
+        return []
+    text = re.sub(r"(?<=\d)\s*[-–—]\s*(?=\d)", " ", text)
+    tokens = re.findall(r"[-+]?\d[\d.,]*", text)
+    parsed = []
+    for token in tokens:
+        if "," in token and "." in token:
+            if token.rfind(",") > token.rfind("."):
+                token = token.replace(".", "").replace(",", ".")
+            else:
+                token = token.replace(",", "")
+        elif "," in token:
+            token = token.replace(",", ".")
+        elif european_thousands and re.fullmatch(r"[-+]?\d{1,3}(?:\.\d{3})+", token):
+            token = token.replace(".", "")
+        try:
+            parsed.append(float(token))
+        except ValueError:
+            continue
+    return parsed
+
+
+def parse_altitude_to_meters(value):
+    numbers = _number_tokens(value, european_thousands=True)
+    if not numbers:
+        return np.nan
+    text = str(value).lower()
+    altitude = float(np.mean(numbers)) if len(numbers) > 1 else numbers[0]
+    if re.search(r"(?:ft|feet|foot)\b", text):
+        altitude *= 0.3048
+    return altitude if np.isfinite(altitude) else np.nan
+
+
+def parse_moisture_percent(value):
+    numbers = _number_tokens(str(value).replace("%", ""))
+    if not numbers:
+        return np.nan, False, False
+    moisture = numbers[0]
+    if moisture <= 0 or moisture > 30:
+        return np.nan, False, True
+    if moisture <= 1.0:
+        moisture *= 100.0
+        if moisture > 30:
+            return np.nan, True, True
+        return moisture, True, False
+    return moisture, False, False
+
+
+def parse_sensory_value(value):
+    numbers = _number_tokens(value)
+    if not numbers:
+        return np.nan
+    score = numbers[0]
+    if not np.isfinite(score) or score < 0 or score > 10:
+        return np.nan
+    return score
+
+
+def is_training_extrapolation(feature, value):
+    feature_range = METADATA.get("feature_ranges", {}).get(feature, {})
+    minimum = feature_range.get("min")
+    maximum = feature_range.get("max")
+    return (
+        (minimum is not None and value < float(minimum))
+        or (maximum is not None and value > float(maximum))
+    )
+
+
+def read_uploaded_csv(uploaded):
+    raw = uploaded.read()
+    if not raw:
+        raise ValueError("File CSV kosong.")
+    last_error = None
+    for encoding in ("utf-8-sig", "utf-8", "latin-1"):
+        try:
+            text = raw.decode(encoding)
+        except UnicodeDecodeError as error:
+            last_error = error
+            continue
+        try:
+            sample = text[:8192]
+            try:
+                delimiter = csv.Sniffer().sniff(sample, delimiters=",;").delimiter
+            except csv.Error:
+                delimiter = None
+            try:
+                if delimiter:
+                    frame = pd.read_csv(io.StringIO(text), sep=delimiter, dtype=str)
+                else:
+                    frame = pd.read_csv(io.StringIO(text), sep=None, engine="python", dtype=str)
+            except pd.errors.ParserError:
+                frame = pd.read_csv(io.StringIO(text), sep=None, engine="python", dtype=str)
+            return frame
+        except (pd.errors.ParserError, UnicodeError, ValueError) as error:
+            last_error = error
+    raise ValueError(f"Gagal membaca CSV: {last_error}")
+
+
+def resolve_column_mapping(columns, overrides):
+    mapping = {}
+    used = set()
+    for feature in ACTIVE_FEATURES:
+        column = find_column(
+            columns,
+            FEATURE_ALIASES.get(feature, [feature]),
+            used,
+        )
+        if column is not None:
+            mapping[feature] = column
+            used.add(column)
+    for feature in ACTIVE_FEATURES:
+        selected = overrides.get(feature)
+        if selected in columns:
+            mapping[feature] = selected
+    return mapping
+
+
+def median_for_feature(feature):
+    metadata_median = METADATA.get("feature_ranges", {}).get(feature, {}).get("median")
+    if metadata_median is not None and np.isfinite(float(metadata_median)):
+        return float(metadata_median)
+    if feature in MODEL_FEATURES and hasattr(scaler, "mean_"):
+        return float(scaler.mean_[MODEL_FEATURES.index(feature)])
+    raise ValueError(f"Tidak tersedia nilai median imputasi untuk {feature}.")
+
+
+def json_safe_value(value):
+    if pd.isna(value):
+        return ""
+    if isinstance(value, np.generic):
+        return value.item()
+    return value
 
 
 def derive_pca_loadings():
@@ -241,45 +409,117 @@ def predict_batch():
     if not uploaded.filename:
         return jsonify({"error": "Nama file tidak boleh kosong."}), 400
     try:
-        frame = pd.read_csv(uploaded)
-    except Exception as error:
-        return jsonify({"error": f"Gagal membaca CSV: {error}"}), 400
+        frame = read_uploaded_csv(uploaded)
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
+    empty_rows = frame.fillna("").astype(str).apply(
+        lambda row: row.str.strip().eq("").all(), axis=1
+    )
+    frame = frame.loc[~empty_rows].reset_index(drop=True)
     if frame.empty:
         return jsonify({"error": "File CSV kosong."}), 400
-
-    missing = [name for name in ACTIVE_FEATURES if name not in frame.columns]
+    frame.columns = [str(column).strip() for column in frame.columns]
+    try:
+        overrides = json.loads(request.form.get("column_mapping", "{}"))
+    except json.JSONDecodeError:
+        return jsonify({"error": "column_mapping harus berupa JSON yang valid."}), 400
+    if not isinstance(overrides, dict):
+        return jsonify({"error": "column_mapping harus berupa objek JSON."}), 400
+    mapping = resolve_column_mapping(list(frame.columns), overrides)
+    missing = [name for name in ACTIVE_FEATURES if name not in mapping]
     if missing:
-        return jsonify({"error": f"Kolom wajib kurang: {', '.join(missing)}"}), 400
+        return jsonify({
+            "error": "Petakan kolom fitur yang belum terdeteksi untuk melanjutkan.",
+            "missing_features": missing,
+            "available_columns": list(frame.columns),
+            "detected_mapping": mapping,
+        }), 422
 
     rows = []
     distribution = {}
+    imputed_rows = 0
+    imputed_cells = 0
+    moisture_decimal_normalized = 0
+    moisture_anomalies_cleaned = 0
+    outlier_altitude_handled = 0
+    row_warnings = 0
+    metadata_source_columns = {
+        column: find_column(list(frame.columns), [column])
+        for column in OPTIONAL_METADATA_COLUMNS
+    }
     for row_number, source_row in frame.iterrows():
         values = {}
+        row_imputed = False
+        extrapolated_features = []
+        altitude_outlier = False
         try:
             for name in ACTIVE_FEATURES:
-                raw_value = source_row[name]
-                if pd.isna(raw_value):
-                    values[name] = float(METADATA["feature_ranges"][name].get(
-                        "median", METADATA["feature_ranges"][name].get("mean", 0)
-                    ))
+                raw_value = source_row[mapping[name]]
+                if name == "Moisture":
+                    parsed, normalized, anomalous = parse_moisture_percent(raw_value)
+                    moisture_decimal_normalized += int(normalized)
+                    moisture_anomalies_cleaned += int(anomalous)
+                elif name == "Altitude":
+                    parsed = parse_altitude_to_meters(raw_value)
                 else:
-                    values[name] = coerce_float(raw_value, name)
+                    parsed = parse_sensory_value(raw_value)
+                if name == "Altitude" and np.isfinite(parsed) and (parsed < 0 or parsed > 5000):
+                    parsed = np.nan
+                    altitude_outlier = True
+                    outlier_altitude_handled += 1
+                if not np.isfinite(parsed):
+                    values[name] = median_for_feature(name)
+                    imputed_cells += 1
+                    row_imputed = True
+                else:
+                    values[name] = float(parsed)
+                    if is_training_extrapolation(name, values[name]):
+                        extrapolated_features.append(name)
+            if row_imputed:
+                imputed_rows += 1
+            if extrapolated_features:
+                row_warnings += 1
             values = validate_payload(values)
             result = make_prediction(values)
         except ValueError as error:
             return jsonify({"error": f"Baris CSV {row_number + 2}: {error}"}), 400
         distribution[str(result["cluster"])] = distribution.get(str(result["cluster"]), 0) + 1
-        row = {name: values[name] for name in ACTIVE_FEATURES}
-        row["cluster"] = result["cluster"]
-        row["segment"] = result["label"]
-        row["pc1"] = result["pca"]["pc1"]
-        row["pc2"] = result["pca"]["pc2"]
+        row = {
+            column: json_safe_value(source_row[source_column])
+            for column, source_column in metadata_source_columns.items()
+            if source_column is not None
+        }
+        row.update(values)
+        row["Cluster"] = result["cluster"]
+        row["Segment_Label"] = result["label"]
+        for distance in result["distances"]:
+            row[f"Distance_to_Cluster_{distance['cluster']}"] = distance["distance"]
+        row["PC1"] = result["pca"]["pc1"]
+        row["PC2"] = result["pca"]["pc2"]
+        row["Catatan_Data"] = (
+            "Diimputasi/Outlier" if row_imputed or altitude_outlier
+            else "Ekstrapolasi" if extrapolated_features
+            else "Normal"
+        )
         rows.append(row)
 
     return jsonify({
         "distribution": distribution,
         "row_count": len(rows),
         "rows": rows,
+        "row_warnings": row_warnings,
+        "imputed_cells": imputed_cells,
+        "outlier_altitude_handled": outlier_altitude_handled,
+        "preprocessing_summary": {
+            "total_rows": len(rows),
+            "imputed_rows": imputed_rows,
+            "imputed_cells": imputed_cells,
+            "row_warnings": row_warnings,
+            "outlier_altitude_handled": outlier_altitude_handled,
+            "moisture_decimal_normalized": moisture_decimal_normalized,
+            "moisture_anomalies_cleaned": moisture_anomalies_cleaned,
+            "detected_mapping": mapping,
+        },
     })
 
 

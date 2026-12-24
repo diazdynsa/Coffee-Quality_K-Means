@@ -1,5 +1,6 @@
 let modelInfo = null;
 let batchRows = [];
+let selectedBatchFile = null;
 let radarChart, pcaChart, batchChart, snakeChart, barChart, elbowChart, silhouetteChart;
 const chartColors = {
   milk:"#F0E6D8", oat:"#B3A291", crema:"#D4A373", sage:"#7FA682",
@@ -47,17 +48,19 @@ function buildSimulator() {
     sensory.insertAdjacentHTML("beforeend", `
       <div class="slider-field">
         <label for="field-${name.replaceAll(" ","-")}"><span>${name}</span>
-          <input type="number" id="number-${name.replaceAll(" ","-")}" data-feature="${name}" value="${range.median}" step="0.01" min="${range.min}" max="${range.max}">
+          <input type="number" id="number-${name.replaceAll(" ","-")}" data-feature="${name}" value="${range.median}" step="0.01" min="0" max="10">
         </label>
-        <input type="range" id="field-${name.replaceAll(" ","-")}" data-feature="${name}" value="${range.median}" step="0.01" min="${range.min}" max="${range.max}">
+        <input type="range" id="field-${name.replaceAll(" ","-")}" data-feature="${name}" value="${range.median}" step="0.01" min="0" max="10">
       </div>`);
   });
   ["Moisture","Altitude"].forEach(name => {
     if (!modelInfo.feature_cols.includes(name)) return;
     const range = ranges[name];
+    const min = 0;
+    const max = name === "Moisture" ? 30 : 5000;
     physical.insertAdjacentHTML("beforeend", `
       <div class="physical-field"><label for="physical-${name}">${name === "Moisture" ? "Moisture %" : "Altitude mdpl"}</label>
-      <input id="physical-${name}" data-feature="${name}" type="number" value="${range.median}" step="${name === "Moisture" ? "0.1" : "1"}" min="${range.min}" max="${range.max}"></div>`);
+      <input id="physical-${name}" data-feature="${name}" type="number" value="${range.median}" step="${name === "Moisture" ? "0.1" : "1"}" min="${min}" max="${max}"></div>`);
   });
 
   document.querySelectorAll(".slider-field input").forEach(input => {
@@ -108,7 +111,7 @@ function updateRadar() {
   radarChart = new Chart(document.getElementById("radarChart"), {
     type:"radar",
     data:{labels,datasets:[{label:"Input Cupping",data:values,backgroundColor:"rgba(212,163,115,.16)",borderColor:chartColors.crema,pointBackgroundColor:chartColors.crema}]},
-    options:{responsive:true,maintainAspectRatio:false,scales:{r:{min:6,max:9,ticks:{stepSize:.5,color:chartColors.oat},grid:{color:chartColors.border},angleLines:{color:chartColors.border},pointLabels:{color:chartColors.milk}}},plugins:{legend:{display:false}}}
+    options:{responsive:true,maintainAspectRatio:false,scales:{r:{min:0,max:10,ticks:{stepSize:2,color:chartColors.oat},grid:{color:chartColors.border},angleLines:{color:chartColors.border},pointLabels:{color:chartColors.milk}}},plugins:{legend:{display:false}}}
   });
 }
 
@@ -162,7 +165,7 @@ const fileInput = document.getElementById("csvFile");
 document.getElementById("chooseCsv")?.addEventListener("click", () => fileInput.click());
 fileInput?.addEventListener("change", () => uploadCsv(fileInput.files[0]));
 ["dragenter","dragover"].forEach(type => dropZone.addEventListener(type,event=>{event.preventDefault();dropZone.classList.add("dragover");}));
-["dragleave","drop"].forEach(type => dropZone.addEventListener(type,event=>{event.preventEvent?.();dropZone.classList.remove("dragover");}));
+["dragleave","drop"].forEach(type => dropZone.addEventListener(type,event=>{event.preventDefault();dropZone.classList.remove("dragover");}));
 dropZone.addEventListener("drop",event=>{
   event.preventDefault();
   const file=event.dataTransfer.files[0];
@@ -171,18 +174,89 @@ dropZone.addEventListener("drop",event=>{
 
 async function uploadCsv(file) {
   if (!file) return;
+  selectedBatchFile = file;
+  await submitBatch(file, {});
+}
+
+async function submitBatch(file, columnMapping) {
   const form = new FormData();
   form.append("file",file);
-  const response = await fetch("/api/predict-batch",{method:"POST",body:form});
-  const data = await response.json();
-  if (!response.ok) { toast(data.error || "Upload gagal."); return; }
-  batchRows = data.rows;
-  renderBatch(data);
-  toast(`${data.row_count} baris berhasil diprediksi.`);
+  form.append("column_mapping",JSON.stringify(columnMapping));
+  try {
+    const response = await fetch("/api/predict-batch",{method:"POST",body:form});
+    const data = await response.json();
+    if (response.status === 422 && data.missing_features) {
+      showColumnMapping(data);
+      toast(data.error || "Pilih kolom untuk fitur yang belum terdeteksi.");
+      return;
+    }
+    if (!response.ok) { toast(data.error || "Upload gagal."); return; }
+    document.getElementById("mappingPanel").hidden = true;
+    batchRows = data.rows;
+    renderBatch(data);
+    toast(`${data.row_count} baris berhasil diprediksi.`);
+  } catch (error) {
+    toast(`Gagal memproses CSV: ${error.message}`);
+  }
+}
+
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, character => ({
+    "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"
+  })[character]);
+}
+
+function showColumnMapping(data) {
+  const panel = document.getElementById("mappingPanel");
+  panel.hidden = false;
+  panel.dataset.detected = JSON.stringify(data.detected_mapping || {});
+  const options = data.available_columns.map(column =>
+    `<option value="${escapeHtml(column)}">${escapeHtml(column)}</option>`
+  ).join("");
+  panel.innerHTML = `
+    <div class="panel-head"><div><span class="step">!</span><h3>Petakan Kolom CSV</h3></div></div>
+    <p class="mapping-intro">Beberapa fitur belum terdeteksi otomatis. Pilih kolom sumber yang sesuai.</p>
+    <div class="mapping-fields">${data.missing_features.map(feature => `
+      <label>${escapeHtml(feature)}
+        <select data-map-feature="${escapeHtml(feature)}">
+          <option value="">Pilih kolom...</option>${options}
+        </select>
+      </label>`).join("")}</div>
+    <button class="btn-primary-wide" id="runMappedPrediction">Jalankan Prediksi dengan Mapping Ini</button>`;
+  document.getElementById("runMappedPrediction").addEventListener("click", async () => {
+    const mapping = JSON.parse(panel.dataset.detected || "{}");
+    let incomplete = false;
+    panel.querySelectorAll("[data-map-feature]").forEach(select => {
+      if (!select.value) incomplete = true;
+      else mapping[select.dataset.mapFeature] = select.value;
+    });
+    if (incomplete) {
+      toast("Pilih kolom untuk setiap fitur yang belum terpetakan.");
+      return;
+    }
+    await submitBatch(selectedBatchFile, mapping);
+  });
 }
 
 function renderBatch(data) {
   document.getElementById("batchTablePanel").hidden=false;
+  const note = document.getElementById("preprocessingNote");
+  const summary = data.preprocessing_summary;
+  const mappingText = Object.entries(summary.detected_mapping)
+    .map(([feature,column]) => `${feature} ← ${column}`).join(" · ");
+  const auditNotes = [];
+  if (data.row_warnings) auditNotes.push(`${data.row_warnings} baris di luar rentang data training (ekstrapolasi)`);
+  if (data.imputed_cells) auditNotes.push(`${data.imputed_cells} sel kosong/anomali diimputasi median`);
+  if (data.outlier_altitude_handled) auditNotes.push(`${data.outlier_altitude_handled} baris Altitude outlier ditangani otomatis`);
+  if (summary.moisture_decimal_normalized) {
+    auditNotes.push(`${summary.moisture_decimal_normalized} nilai Moisture rasio dikonversi ke persen`);
+  }
+  note.classList.toggle("batch-warning", Boolean(
+    data.row_warnings || data.imputed_cells || data.outlier_altitude_handled
+  ));
+  note.hidden = false;
+  note.innerHTML = `<strong>Prediksi selesai</strong> — ${escapeHtml(auditNotes.join(", ") || "tidak ada ekstrapolasi atau imputasi.")}<br>
+    <strong>Pemetaan kolom:</strong> ${escapeHtml(mappingText)}`;
   const kpis=document.getElementById("batchKpis");
   kpis.innerHTML=`<div><span>Baris</span><strong>${data.row_count}</strong></div><div><span>Cluster 0</span><strong>${data.distribution["0"]||0}</strong></div><div><span>Cluster 1</span><strong>${data.distribution["1"]||0}</strong></div>`;
   if (batchChart) batchChart.destroy();
@@ -193,11 +267,11 @@ function renderBatch(data) {
 function renderBatchTable(rows) {
   if (!rows.length) return;
   const columns=Object.keys(rows[0]);
-  document.getElementById("batchHead").innerHTML=`<tr>${columns.map(column=>`<th>${column}</th>`).join("")}</tr>`;
+  document.getElementById("batchHead").innerHTML=`<tr>${columns.map(column=>`<th>${escapeHtml(column)}</th>`).join("")}</tr>`;
   document.getElementById("batchBody").innerHTML=rows.map(row=>`<tr>${columns.map(column=>{
-    if(column==="cluster") return `<td><span class="segment-badge cluster-${row[column]}">${row[column]}</span></td>`;
-    if(["pc1","pc2"].includes(column)||typeof row[column]==="number") return `<td class="num">${typeof row[column]==="number"?row[column].toFixed(column==="cluster"?0:4):row[column]}</td>`;
-    return `<td>${row[column]}</td>`;
+    if(column==="Cluster") return `<td><span class="segment-badge cluster-${row[column]}">${escapeHtml(row[column])}</span></td>`;
+    if(typeof row[column]==="number") return `<td class="num">${row[column].toFixed(4)}</td>`;
+    return `<td>${escapeHtml(row[column] ?? "")}</td>`;
   }).join("")}</tr>`).join("");
 }
 
