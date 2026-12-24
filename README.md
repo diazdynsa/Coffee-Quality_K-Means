@@ -29,12 +29,15 @@ python app.py
 - `GET /api/template-csv` — template CSV
 - `GET /artifacts/<filename>` — whitelist enam visualisasi PNG
 
-## Deploy
+## Deploy ke Vercel
 
-Deploy sebagai aplikasi Python/Flask dan gunakan `Procfile` untuk Gunicorn:
+1. Push repository ke GitHub, lalu import repository tersebut dari **New Project** di Vercel.
+2. Set **Root Directory** ke root repository (folder yang berisi `app.py`, `requirements.txt`, dan `vercel.json`).
+3. Biarkan Framework Preset terdeteksi sebagai **Flask**. Jangan set build command atau output directory kustom.
+4. Deploy. Vercel menggunakan `.python-version` untuk Python 3.13 dan menginstal dependency dari `requirements.txt`.
 
-```text
-web: gunicorn app:app
-```
+`app.py` adalah Flask entrypoint Vercel. Konfigurasi `vercel.json` menyertakan model `.pkl`, metadata, PNG, serta template yang dibaca aplikasi saat runtime. Aset frontend berada di `public/static/` agar disajikan dari CDN Vercel. Semua artefak model yang diperlukan harus tetap ikut di repository dan tidak dikecualikan oleh Git.
 
-Pastikan folder artefak dan seluruh file `*.pkl`, `model_metadata.json`, serta PNG tersedia pada paket deployment.
+Setelah deploy, buka URL project dan periksa dashboard serta endpoint `/api/model-info`. Batch CSV dan galeri visualisasi menggunakan artefak yang disertakan dalam deployment. Runtime Vercel bersifat ephemeral; aplikasi ini tidak menyimpan upload atau hasil prediksi ke disk.
+
+`Procfile` tetap disediakan untuk platform lain yang memakai Gunicorn; Vercel tidak menjalankannya.

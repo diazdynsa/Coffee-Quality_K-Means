@@ -25,7 +25,11 @@ else:
     DEFAULT_ARTIFACTS_DIR = BASE_DIR
 ARTIFACTS_DIR = Path(os.getenv("ARTIFACTS_DIR", str(DEFAULT_ARTIFACTS_DIR))).resolve()
 
-app = Flask(__name__)
+app = Flask(
+    __name__,
+    static_folder=BASE_DIR / "public" / "static",
+    static_url_path="/static",
+)
 
 
 def load_pickle(filename):
