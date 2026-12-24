@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RoastCluster Lab — CQI Arabica Segmentation</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:wght@600;700&family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+  <header class="app-header">
+    <a class="brand" href="#overview" aria-label="RoastCluster Lab">
+      <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 40 40"><path d="M20 3C10 3 5 12 5 21c0 9 6 16 15 16s15-7 15-16C35 12 30 3 20 3Zm1 27c-7 0-11-5-11-11 0-5 3-10 9-12 3 6 4 14 2 23Z"/><path d="M22 7c-2 7-2 15 0 23"/></svg></span>
+      <span><strong>RoastCluster</strong><small>CUFFING LAB</small></span>
+    </a>
+    <nav class="top-nav" aria-label="Navigasi utama">
+      <button class="nav-link active" data-section="overview">Overview</button>
+      <button class="nav-link" data-section="simulator">Simulator</button>
+      <button class="nav-link" data-section="batch">Batch CSV</button>
+      <button class="nav-link" data-section="profiles">Profil & Strategi</button>
+      <button class="nav-link" data-section="methodology">Metodologi</button>
+    </nav>
+  </header>
+
+  <main class="container-fluid app-shell">
+    <section id="overview" class="page-section active">
+      <div class="hero">
+        <div>
+          <span class="eyebrow">TA-09 / COFFEE QUALITY DATABASE</span>
+          <h1>Arabica Quality<br><em>Segmentation Lab</em></h1>
+          <p>Kelompokkan profil cupping Arabica dan ubah hasil K-Means menjadi keputusan bisnis, positioning, serta profil sangrai.</p>
+        </div>
+        <div class="hero-seal">
+          <span>K</span>
+          <strong>{{ metadata.optimal_k }}</strong>
+          <small>OPTIMAL CLUSTER</small>
+        </div>
+      </div>
+      <div class="kpi-grid">
+        <article><span>Sampel</span><strong>{{ metadata.n_samples }}</strong><small>Arabica CQI</small></article>
+        <article><span>Fitur Aktif</span><strong>{{ metadata.feature_cols|length }}</strong><small>Pasca pre-processing</small></article>
+        <article><span>Optimal k</span><strong>{{ metadata.optimal_k }}</strong><small>Silhouette {{ metadata.silhouette_final }}</small></article>
+        <article><span>Inertia</span><strong>{{ "%.2f"|format(metadata.inertia_final) }}</strong><small>Within-cluster WCSS</small></article>
+        <article><span>PCA Variansi</span><strong>{{ "%.2f"|format(metadata.pca_explained_variance_pct|sum) }}%</strong><small>Dua komponen utama</small></article>
+      </div>
+    </section>
+
+    <section id="simulator" class="page-section">
+      <div class="section-heading"><div><span class="eyebrow">SINGLE SAMPLE</span><h2>Simulator Cupping</h2></div></div>
+      <div class="row g-3">
+        <div class="col-xl-7">
+          <div class="panel">
+            <div class="panel-head"><div><span class="step">01</span><h3>Profil Sensori Cupping</h3></div><div class="preset-actions">
+              <button class="btn-coffee btn-sm" data-preset="0">Muat Specialty</button>
+              <button class="btn-coffee btn-sm" data-preset="1">Muat Commercial</button>
+              <button class="btn-ghost btn-sm" id="resetMedian">Reset Median</button>
+            </div></div>
+            <div id="sensoryFields" class="slider-grid"></div>
+            <div class="panel-divider"></div>
+            <div class="panel-head compact"><div><span class="step">02</span><h3>Fisik &amp; Lahan</h3></div></div>
+            <div id="physicalFields" class="physical-grid"></div>
+            <button class="btn-primary-wide" id="predictOne">Analisis &amp; Prediksi Segmen</button>
+          </div>
+        </div>
+        <div class="col-xl-5">
+          <div class="panel result-panel" id="resultPanel">
+            <div class="empty-result"><span>Cupping Card</span><h3>Siap dianalisis</h3><p>Isi skor cupping, lalu jalankan prediksi untuk melihat segmen dan jarak Euclidean.</p></div>
+            <div id="predictionResult" hidden></div>
+          </div>
+        </div>
+      </div>
+      <div class="row g-3 mt-1">
+        <div class="col-lg-5"><div class="panel chart-card"><div class="panel-head"><h3>Radar Cupping</h3></div><canvas id="radarChart"></canvas></div></div>
+        <div class="col-lg-7"><div class="panel chart-card"><div class="panel-head"><h3>Live PCA 2D</h3><small>PC1 &times; PC2</small></div><canvas id="pcaChart"></canvas></div></div>
+      </div>
+    </section>
+
+    <section id="batch" class="page-section">
+      <div class="section-heading"><div><span class="eyebrow">MASS PREDICTION</span><h2>Batch CSV</h2></div><a class="btn-coffee" href="/api/template-csv" download>Unduh Template CSV</a></div>
+      <div class="row g-3">
+        <div class="col-lg-5">
+          <div class="drop-zone" id="dropZone">
+            <input type="file" id="csvFile" accept=".csv,text/csv" hidden>
+            <svg viewBox="0 0 48 48" aria-hidden="true"><path d="M24 6v23m0-23-8 8m8-8 8 8M9 29v8c0 3 2 5 5 5h20c3 0 5-2 5-5v-8"/></svg>
+            <h3>Letakkan file CSV di sini</h3><p>atau pilih file dari perangkat</p>
+            <button class="btn-primary-wide compact-btn" id="chooseCsv">Pilih File CSV</button>
+          </div>
+        </div>
+        <div class="col-lg-7"><div class="panel batch-summary"><div class="panel-head"><h3>Ringkasan Distribusi</h3></div><div class="batch-kpis" id="batchKpis"><div><span>Baris</span><strong>—</strong></div><div><span>Cluster 0</span><strong>—</strong></div><div><span>Cluster 1</span><strong>—</strong></div></div><canvas id="batchChart"></canvas></div></div>
+      </div>
+      <div class="panel table-panel mt-3" id="batchTablePanel" hidden>
+        <div class="panel-head"><h3>Hasil Segmentasi</h3><div><input id="tableSearch" class="search-input" placeholder="Cari segmen atau nilai"><button class="btn-coffee" id="downloadBatch">Unduh CSV Hasil</button></div></div>
+        <div class="table-responsive"><table class="coffee-table"><thead id="batchHead"></thead><tbody id="batchBody"></tbody></table></div>
+      </div>
+    </section>
+
+    <section id="profiles" class="page-section">
+      <div class="section-heading"><div><span class="eyebrow">SEGMENT PROFILE</span><h2>Profil &amp; Strategi Bisnis</h2></div></div>
+      <div class="cluster-cards" id="clusterCards"></div>
+      <div class="row g-3 mt-1">
+        <div class="col-lg-6"><div class="panel chart-card"><div class="panel-head"><h3>Snake Plot — Z-Score</h3></div><canvas id="snakeChart"></canvas></div></div>
+        <div class="col-lg-6"><div class="panel chart-card"><div class="panel-head"><h3>Grouped Bar — Skor Asli</h3></div><canvas id="barChart"></canvas></div></div>
+      </div>
+      <div class="panel table-panel mt-3"><div class="panel-head"><h3>Profil Rata-rata Cluster</h3></div><div class="table-responsive"><table class="coffee-table" id="profileTable"></table></div></div>
+    </section>
+
+    <section id="methodology" class="page-section">
+      <div class="section-heading"><div><span class="eyebrow">TA-09 / STEPS 1–3</span><h2>Metodologi &amp; Evaluasi</h2></div></div>
+      <div class="method-grid">
+        <article class="method-card"><span>01</span><h3>Pre-processing</h3><p>Tiga fitur dibuang karena hampir konstan: <strong id="droppedNames"></strong>. Nilai <code>Moisture = 0.0%</code> ditangani sebagai anomali dan diimputasi median.</p></article>
+        <article class="method-card"><span>02</span><h3>Standardisasi</h3><p><code>StandardScaler</code> wajib karena Altitude berskala ratusan–ribuan meter dan dapat mendominasi Euclidean terhadap skor cupping 6–9.</p></article>
+        <article class="method-card"><span>03</span><h3>K-Means</h3><p>Metode Elbow dan Silhouette digunakan untuk memilih <strong id="optimalKText"></strong> segmen sebelum prediksi jarak ke seluruh centroid.</p></article>
+      </div>
+      <div class="row g-3 mt-1">
+        <div class="col-lg-6"><div class="panel chart-card"><div class="panel-head"><h3>Elbow Method</h3></div><canvas id="elbowChart"></canvas></div></div>
+        <div class="col-lg-6"><div class="panel chart-card"><div class="panel-head"><h3>Silhouette Score</h3></div><canvas id="silhouetteChart"></canvas></div></div>
+      </div>
+      <div class="panel table-panel mt-3"><div class="panel-head"><h3>PCA Loadings</h3></div><div class="table-responsive"><table class="coffee-table" id="loadingsTable"></table></div></div>
+      <div class="gallery-heading"><span class="eyebrow">COLAB REPORT</span><h3>Galeri Visualisasi</h3></div>
+      <div class="artifact-grid">
+        {% for artifact in artifacts %}
+        <button class="artifact-card" data-src="/artifacts/{{ artifact }}"><img src="/artifacts/{{ artifact }}" alt="{{ artifact }}"><span>{{ artifact.replace('_',' ').replace('.png','') }}</span></button>
+        {% endfor %}
+      </div>
+    </section>
+  </main>
+
+  <div class="lightbox" id="lightbox" hidden><button id="closeLightbox" aria-label="Tutup">&times;</button><img id="lightboxImage" alt="Visualisasi diperbesar"></div>
+  <div class="toast" id="toast" role="status"></div>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+  <script src="{{ url_for('static', filename='js/app.js') }}"></script>
+</body>
+</html>
